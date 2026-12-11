@@ -1,8 +1,10 @@
 import { createServer } from "node:http";
+import { randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { extname, isAbsolute, join, normalize, relative } from "node:path";
 import { fileURLToPath } from "node:url";
+import { handleAssistant } from "./openai.mjs";
 
 const here = fileURLToPath(new URL(".", import.meta.url));
 const projectRoot = join(here, "..");
@@ -32,6 +34,7 @@ const initialReservations = [
     phone: "3000000001",
     date: today,
     time: "19:00",
+    tableCode: "T-01",
     guests: 4,
     zone: zones[0],
     status: "Confirmada",
@@ -43,6 +46,7 @@ const initialReservations = [
     phone: "3000000002",
     date: today,
     time: "20:00",
+    tableCode: "F-03",
     guests: 6,
     zone: zones[1],
     status: "Pendiente",
@@ -54,12 +58,45 @@ const initialReservations = [
     phone: "3000000003",
     date: today,
     time: "20:30",
+    tableCode: "P-01",
     guests: 2,
     zone: zones[2],
     status: "En mesa",
     occasion: "Cita",
   },
 ];
+const tableInventory = [
+  ...Array.from({ length: 10 }, (_, i) => ({
+    code: `T-${String(i + 1).padStart(2, "0")}`,
+    zone: zones[0],
+    capacity: [2, 4, 4, 6, 4, 2, 6, 4, 4, 4][i],
+    x: 12 + (i % 5) * 19,
+    y: 23 + Math.floor(i / 5) * 45,
+  })),
+  ...Array.from({ length: 8 }, (_, i) => ({
+    code: `F-${String(i + 1).padStart(2, "0")}`,
+    zone: zones[1],
+    capacity: [4, 4, 6, 4, 4, 4, 4, 2][i],
+    x: 13 + (i % 4) * 24,
+    y: 24 + Math.floor(i / 4) * 48,
+  })),
+  ...Array.from({ length: 7 }, (_, i) => ({
+    code: `P-${String(i + 1).padStart(2, "0")}`,
+    zone: zones[2],
+    capacity: [2, 4, 4, 4, 4, 4, 6][i],
+    x: 15 + (i % 4) * 24,
+    y: 25 + Math.floor(i / 4) * 48,
+  })),
+].map((table) => ({
+  ...table,
+  status: "active",
+  features:
+    table.zone === zones[2]
+      ? ["Pet-friendly", "Aire libre"]
+      : table.zone === zones[0]
+        ? ["Cerca de tarima"]
+        : ["Cubierta"],
+}));
 const mimeTypes = {
   ".css": "text/css; charset=utf-8",
   ".html": "text/html; charset=utf-8",
@@ -87,8 +124,9 @@ async function readDatabase() {
     return JSON.parse(await readFile(dataFile, "utf8"));
   } catch (error) {
     if (error.code !== "ENOENT") throw error;
-    await writeDatabase({ reservations: initialReservations });
-    return { reservations: initialReservations };
+    const database = { reservations: initialReservations, holds: [] };
+    await writeDatabase(database);
+    return database;
   }
 }
 
@@ -139,12 +177,203 @@ function validReservation(data) {
   return null;
 }
 
+async function probe(url, headers) {
+  try {
+    const response = await fetch(url, {
+      headers,
+      signal: AbortSignal.timeout(5000),
+    });
+    return {
+      state: response.ok
+        ? "connected"
+        : response.status === 404
+          ? "schema_missing"
+          : "credentials_rejected",
+    };
+  } catch {
+    return { state: "unreachable" };
+  }
+}
+
 async function handleApi(request, response, url) {
+  if (request.method === "GET" && url.pathname === "/api/integrations") {
+    const openai = process.env.OPENAI_API_KEY
+      ? await probe("https://api.openai.com/v1/models", {
+          Authorization: `Bearer ${process.env.OPENAI_API_KEY}`,
+        })
+      : { state: "not_configured" };
+    let supabase = { state: "not_configured" };
+    const supabaseSecret =
+      process.env.SUPABASE_SECRET_KEY || process.env.SUPABASE_SERVICE_ROLE_KEY;
+    if (process.env.SUPABASE_URL && supabaseSecret) {
+      const base = process.env.SUPABASE_URL.replace(/\/$/, "");
+      const key = supabaseSecret;
+      supabase = await probe(`${base}/rest/v1/zones?select=id&limit=1`, {
+        apikey: key,
+      });
+    }
+    return sendJson(response, 200, { openai, supabase });
+  }
+
+  if (request.method === "POST" && url.pathname === "/api/assistant") {
+    let body;
+    try {
+      body = await readBody(request);
+    } catch (error) {
+      return sendJson(response, 400, {
+        error: error.message || "No pudimos leer el mensaje.",
+      });
+    }
+    const result = await handleAssistant(body, `http://127.0.0.1:${port}`);
+    return sendJson(response, result.status, result.body);
+  }
+
+  if (request.method === "GET" && url.pathname === "/api/tables") {
+    const date = url.searchParams.get("date");
+    const time = url.searchParams.get("time");
+    const guests = Number(url.searchParams.get("guests") || 1);
+    if (
+      !/^\d{4}-\d{2}-\d{2}$/.test(date || "") ||
+      !/^\d{2}:\d{2}$/.test(time || "")
+    )
+      return sendJson(response, 422, {
+        error: "Fecha y hora válidas son obligatorias.",
+      });
+    const database = await readDatabase();
+    const now = Date.now();
+    database.holds = (database.holds || []).filter(
+      (hold) => hold.expiresAt > now,
+    );
+    const requested = new Date(`${date}T${time}:00-05:00`).getTime();
+    const end = requested + 2 * 60 * 60 * 1000;
+    const tables = tableInventory.map((table) => {
+      const booked = database.reservations.some(
+        (r) =>
+          r.tableCode === table.code &&
+          !["Cancelada", "Finalizada"].includes(r.status) &&
+          new Date(`${r.date}T${r.time}:00-05:00`).getTime() < end &&
+          new Date(`${r.date}T${r.time}:00-05:00`).getTime() +
+            2 * 60 * 60 * 1000 >
+            requested,
+      );
+      const held = database.holds.some((h) => {
+        if (h.tableCode !== table.code || h.expiresAt <= now) return false;
+        const start = new Date(`${h.date}T${h.time}:00-05:00`).getTime();
+        return start < end && start + 2 * 60 * 60 * 1000 > requested;
+      });
+      return {
+        ...table,
+        availability: booked
+          ? "reserved"
+          : held
+            ? "held"
+            : table.capacity >= guests
+              ? "available"
+              : "small",
+      };
+    });
+    return sendJson(response, 200, {
+      tables,
+      source: "local-demo",
+      illustrative: true,
+    });
+  }
+
+  if (request.method === "POST" && url.pathname === "/api/table-holds") {
+    let body;
+    try {
+      body = await readBody(request);
+    } catch (error) {
+      return sendJson(response, 400, { error: error.message });
+    }
+    const selectedTable = tableInventory.find(
+      (table) => table.code === body.tableCode,
+    );
+    if (
+      !selectedTable ||
+      !/^\d{4}-\d{2}-\d{2}$/.test(body.date || "") ||
+      !/^\d{2}:\d{2}$/.test(body.time || "") ||
+      Number(body.guests) > selectedTable.capacity
+    )
+      return sendJson(response, 422, {
+        error: "Mesa, fecha u hora no válidas.",
+      });
+    return serialized(async () => {
+      const database = await readDatabase();
+      const now = Date.now();
+      database.holds = (database.holds || []).filter(
+        (hold) => hold.expiresAt > now,
+      );
+      const requested = new Date(
+        `${body.date}T${body.time}:00-05:00`,
+      ).getTime();
+      const requestedEnd = requested + 2 * 60 * 60 * 1000;
+      const occupied = database.reservations.some((r) => {
+        if (
+          r.tableCode !== body.tableCode ||
+          ["Cancelada", "Finalizada"].includes(r.status)
+        )
+          return false;
+        const start = new Date(`${r.date}T${r.time}:00-05:00`).getTime();
+        return start < requestedEnd && start + 2 * 60 * 60 * 1000 > requested;
+      });
+      const held = database.holds.some((h) => {
+        if (h.tableCode !== body.tableCode) return false;
+        const start = new Date(`${h.date}T${h.time}:00-05:00`).getTime();
+        return start < requestedEnd && start + 2 * 60 * 60 * 1000 > requested;
+      });
+      if (occupied || held)
+        return sendJson(response, 409, {
+          error: "Esa mesa acaba de ser tomada. Actualiza la disponibilidad.",
+        });
+      const token = randomUUID();
+      const hold = {
+        token,
+        tableCode: body.tableCode,
+        date: body.date,
+        time: body.time,
+        guests: Number(body.guests),
+        expiresAt: now + 5 * 60 * 1000,
+      };
+      database.holds.push(hold);
+      await writeDatabase(database);
+      return sendJson(response, 201, { hold, expiresInSeconds: 300 });
+    });
+  }
+
+  if (
+    request.method === "POST" &&
+    url.pathname === "/api/table-holds/release"
+  ) {
+    let body;
+    try {
+      body = await readBody(request);
+    } catch (error) {
+      return sendJson(response, 400, { error: error.message });
+    }
+    return serialized(async () => {
+      const database = await readDatabase();
+      database.holds = (database.holds || []).filter(
+        (hold) => hold.token !== body.token,
+      );
+      await writeDatabase(database);
+      return sendJson(response, 200, { ok: true });
+    });
+  }
+
   if (request.method === "GET" && url.pathname === "/api/health") {
     return sendJson(response, 200, {
       ok: true,
       storage: "local-file",
       shared: true,
+      integrations: {
+        openai: Boolean(process.env.OPENAI_API_KEY),
+        supabase: Boolean(
+          process.env.SUPABASE_URL &&
+          (process.env.SUPABASE_SECRET_KEY ||
+            process.env.SUPABASE_SERVICE_ROLE_KEY),
+        ),
+      },
     });
   }
 
@@ -194,7 +423,27 @@ async function handleApi(request, response, url) {
         zone: body.zone,
         status: "Pendiente",
         occasion: body.occasion || "Salida con amigos",
+        tableCode: body.tableCode || null,
       };
+      if (
+        body.tableCode &&
+        !(database.holds || []).some(
+          (h) =>
+            h.token === body.holdToken &&
+            h.tableCode === body.tableCode &&
+            h.date === body.date &&
+            h.time === body.time &&
+            h.guests === Number(body.guests) &&
+            h.expiresAt > Date.now(),
+        )
+      )
+        return sendJson(response, 409, {
+          error: "El bloqueo venció. Elige de nuevo una mesa disponible.",
+        });
+      if (body.tableCode)
+        database.holds = (database.holds || []).filter(
+          (h) => h.token !== body.holdToken,
+        );
       database.reservations.unshift(reservation);
       await writeDatabase(database);
       return sendJson(response, 201, { reservation, storage: "local-file" });
@@ -232,7 +481,7 @@ async function handleApi(request, response, url) {
 
   if (request.method === "POST" && url.pathname === "/api/reset-demo") {
     await serialized(() =>
-      writeDatabase({ reservations: initialReservations }),
+      writeDatabase({ reservations: initialReservations, holds: [] }),
     );
     return sendJson(response, 200, {
       reservations: initialReservations,

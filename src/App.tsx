@@ -37,6 +37,7 @@ import {
 } from "./data";
 import { DEMO_WHATSAPP_NUMBER } from "./config/constants";
 import { useStore } from "./store";
+import { TableSelector } from "./components/TableSelector";
 
 const nav = [
   ["Inicio", "/"],
@@ -90,9 +91,6 @@ function Header() {
         </nav>
         <div className="header-right">
           <span className="beta-pill">BETA</span>
-          <Link className="admin-link" to="/admin">
-            Panel admin <ArrowUpRight size={14} />
-          </Link>
           <button
             className="menu-button"
             onClick={() => setOpen(!open)}
@@ -608,6 +606,20 @@ function ReservePage() {
   const [error, setError] = useState("");
   const [savedOnServer, setSavedOnServer] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [selectedTable, setSelectedTable] = useState("");
+  const [holdToken, setHoldToken] = useState("");
+  const [holdExpiresAt, setHoldExpiresAt] = useState(0);
+  function clearTableHold() {
+    if (holdToken)
+      void fetch("/api/table-holds/release", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ token: holdToken }),
+      });
+    setSelectedTable("");
+    setHoldToken("");
+    setHoldExpiresAt(0);
+  }
   const add = useStore((s) => s.addReservation);
   const upsert = useStore((s) => s.upsertReservation);
   const navigate = useNavigate();
@@ -671,6 +683,8 @@ function ReservePage() {
           body: JSON.stringify({
             ...parsed.data,
             occasion: "Salida con amigos",
+            tableCode: selectedTable,
+            holdToken,
           }),
         }).catch(() => null);
         if (!response?.ok) {
@@ -832,7 +846,10 @@ function ReservePage() {
                       className={
                         zone === z ? "zone-option selected" : "zone-option"
                       }
-                      onClick={() => setZone(z)}
+                      onClick={() => {
+                        clearTableHold();
+                        setZone(z);
+                      }}
                     >
                       <span className="zone-icon">
                         {i === 2 ? "✳" : i === 1 ? "⌂" : "◈"}
@@ -876,28 +893,66 @@ function ReservePage() {
                     type="date"
                     value={date}
                     min={today}
-                    onChange={(e) => setDate(e.target.value)}
+                    onChange={(e) => {
+                      clearTableHold();
+                      setDate(e.target.value);
+                    }}
                   />
                 </label>
                 <label className="field-label">
                   HORA
                   <select
                     value={time}
-                    onChange={(e) => setTime(e.target.value)}
+                    onChange={(e) => {
+                      clearTableHold();
+                      setTime(e.target.value);
+                    }}
                   >
                     {times.map((t) => (
                       <option key={t}>{t}</option>
                     ))}
                   </select>
                 </label>
+                <TableSelector
+                  date={date}
+                  time={time}
+                  guests={guests}
+                  zone={zone}
+                  selected={selectedTable}
+                  onSelect={(table, token, expiresAt) => {
+                    setSelectedTable(table.code);
+                    setHoldToken(token);
+                    setHoldExpiresAt(expiresAt);
+                  }}
+                />
+                {selectedTable && holdExpiresAt > 0 && (
+                  <p className="hold-countdown" role="status">
+                    Tu mesa {selectedTable} queda apartada hasta{" "}
+                    {new Date(holdExpiresAt).toLocaleTimeString("es-CO", {
+                      hour: "2-digit",
+                      minute: "2-digit",
+                    })}
+                    .
+                  </p>
+                )}
                 <div className="field-label">
                   PERSONAS
                   <div className="counter">
-                    <button onClick={() => setGuests(Math.max(2, guests - 1))}>
+                    <button
+                      onClick={() => {
+                        clearTableHold();
+                        setGuests(Math.max(2, guests - 1));
+                      }}
+                    >
                       <Minus size={15} />
                     </button>
                     <b>{guests}</b>
-                    <button onClick={() => setGuests(Math.min(16, guests + 1))}>
+                    <button
+                      onClick={() => {
+                        clearTableHold();
+                        setGuests(Math.min(16, guests + 1));
+                      }}
+                    >
                       <Plus size={15} />
                     </button>
                   </div>
@@ -911,7 +966,13 @@ function ReservePage() {
                   </button>
                   <button
                     className="button button-gold"
-                    onClick={() => setStep(3)}
+                    onClick={() =>
+                      selectedTable && holdExpiresAt > Date.now()
+                        ? setStep(3)
+                        : setError(
+                            "Selecciona una mesa disponible para continuar.",
+                          )
+                    }
                   >
                     Continuar <ArrowRight size={15} />
                   </button>
@@ -1678,6 +1739,26 @@ function AdminSettings() {
   const reset = useStore((s) => s.reset);
   const syncReservations = useStore((s) => s.syncReservations);
   const [done, setDone] = useState(false);
+  const [integrationStates, setIntegrationStates] = useState<{
+    openai: string;
+    supabase: string;
+  } | null>(null);
+  useEffect(() => {
+    fetch("/api/integrations")
+      .then((response) => response.json())
+      .then((data) =>
+        setIntegrationStates({
+          openai: data.openai.state,
+          supabase: data.supabase.state,
+        }),
+      )
+      .catch(() =>
+        setIntegrationStates({
+          openai: "backend_unavailable",
+          supabase: "backend_unavailable",
+        }),
+      );
+  }, []);
   return (
     <AdminLayout>
       <div className="admin-page-head">
@@ -1688,6 +1769,25 @@ function AdminSettings() {
         </div>
       </div>
       <div className="settings-grid">
+        <section className="admin-panel settings-card">
+          <h2>Conexiones de servicios</h2>
+          <p>
+            Estado verificado desde el servidor. Los secretos no se muestran en
+            pantalla.
+          </p>
+          <div className="summary-line">
+            <span>OpenAI</span>
+            <b>{integrationStates?.openai ?? "checking"}</b>
+          </div>
+          <div className="summary-line">
+            <span>Supabase</span>
+            <b>{integrationStates?.supabase ?? "checking"}</b>
+          </div>
+          <p className="demo-note">
+            Configura las claves privadas en .env.local y reinicia el backend.
+            La migración debe aplicarse al proyecto Supabase.
+          </p>
+        </section>
         <section className="admin-panel settings-card">
           <h2>Información del espacio</h2>
           <label className="field-label">
@@ -1825,12 +1925,42 @@ function Assistant() {
   const [open, setOpen] = useState(false);
   const [messages, setMessages] = useState<string[]>([]);
   const [value, setValue] = useState("");
-  function respond(q: string) {
-    setMessages((m) => [
-      ...m,
-      `Tú: ${q}`,
-      `Anfitrión: ${q.toLowerCase().includes("mascota") ? "¡Sí! La terraza es pet-friendly. Consulta disponibilidad antes de venir." : q.toLowerCase().includes("promo") ? "Esta semana tenemos jueves de autor, celebración de cumpleaños y domingo de terraza. Las promos son demostrativas; confirma condiciones con el equipo." : q.toLowerCase().includes("evento") ? "La agenda de muestra incluye DJ en vivo, partido en pantalla y tarde acústica. Revisa Eventos para ver los detalles." : q.toLowerCase().includes("hora") ? "El horario de referencia es de 5:00 p. m. entre semana y 4:00 p. m. los domingos. Puede cambiar; confirma con el equipo." : q.toLowerCase().includes("reserva") || q.toLowerCase().includes("mesa") ? "Claro. Puedes solicitar una mesa desde Reservar. El equipo confirmará la disponibilidad por WhatsApp." : "¡Qué buen plan! Explora nuestros contenedores y agenda, y cuéntanos cuándo quieres venir."}`,
-    ]);
+  const [thinking, setThinking] = useState(false);
+  const [aiConfigured, setAiConfigured] = useState(false);
+  useEffect(() => {
+    if (!open) return;
+    fetch("/api/health")
+      .then((response) => response.json())
+      .then((data) => setAiConfigured(Boolean(data.integrations?.openai)))
+      .catch(() => setAiConfigured(false));
+  }, [open]);
+  async function respond(q: string) {
+    const history = messages.map((item) => ({
+      role: item.startsWith("Tu:") ? ("user" as const) : ("assistant" as const),
+      content: item.replace(/^(Tu: |Anfitrion: )/, ""),
+    }));
+    const next = [...history, { role: "user" as const, content: q }];
+    setMessages((current) => [...current, `Tu: ${q}`]);
+    setThinking(true);
+    try {
+      const response = await fetch("/api/assistant", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ messages: next }),
+      });
+      const payload = await response.json();
+      if (!response.ok)
+        throw new Error(payload.error || "El asistente no esta disponible.");
+      setMessages((current) => [...current, `Anfitrion: ${payload.reply}`]);
+    } catch (error) {
+      const message =
+        error instanceof Error
+          ? error.message
+          : "No se pudo conectar con el asistente.";
+      setMessages((current) => [...current, `Anfitrion: ${message}`]);
+    } finally {
+      setThinking(false);
+    }
   }
   return (
     <>
@@ -1845,7 +1975,10 @@ function Assistant() {
             <div>
               <b>Anfitrión de El Patio</b>
               <small>
-                <i /> Asistente local · Beta
+                <i />{" "}
+                {aiConfigured
+                  ? "OpenAI conectado"
+                  : "IA pendiente de configuracion"}
               </small>
             </div>
             <button onClick={() => setOpen(false)}>
@@ -1854,8 +1987,11 @@ function Assistant() {
           </header>
           <div className="assistant-messages">
             <p>¡Hola! ¿Te ayudo a planear tu visita?</p>
+            {thinking && (
+              <p className="assistant-thinking">Consultando El Patio...</p>
+            )}
             {messages.map((m, i) => (
-              <p className={m.startsWith("Tú:") ? "user-message" : ""} key={i}>
+              <p className={m.startsWith("Tu:") ? "user-message" : ""} key={i}>
                 {m}
               </p>
             ))}
@@ -1887,7 +2023,11 @@ function Assistant() {
               <ArrowRight size={16} />
             </button>
           </form>
-          <small>Asistente inteligente local en modo Beta</small>
+          <small>
+            {aiConfigured
+              ? "Respuestas con OpenAI; disponibilidad consultada en el backend local."
+              : "Configura OPENAI_API_KEY en el servidor para activar la IA."}
+          </small>
         </aside>
       )}
     </>

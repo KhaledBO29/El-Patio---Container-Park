@@ -26,7 +26,9 @@ Aplicación React + TypeScript + Vite. React Router define rutas cliente y admin
 - Enlace WhatsApp con mensaje preparado para envío manual.
 - Panel de operaciones, cambios de estado, búsqueda, exportación CSV, vista esquemática de aforo, reportes y configuración de demo.
 - API local para compartir reservas y estados entre navegadores de la misma red.
-- Asistente local basado en reglas y redactor de borradores.
+- Plano de demostración con 25 mesas, consulta temporal de disponibilidad por fecha, hora y capacidad, y bloqueos de cinco minutos con prevención de doble asignación en el servidor local.
+- Migración inicial de Supabase con RLS y restricciones de solapamiento para preparar el backend administrado.
+- Asistente local limitado; OpenAI/Gemini todavía no está conectado y no debe presentarse como IA generativa.
 
 ## Datos y privacidad
 
@@ -51,3 +53,17 @@ El sitio público está en [el-patio-container-park.vercel.app](https://el-patio
 Consulta `docs/` para reglas, arquitectura, modelo de datos, seguridad, pruebas, guía de demo, despliegue y roadmap.
 
 **Designed & Engineered by TECHMONT** · El Patio × TECHMONT — Engineering digital experiences.
+
+## Conectar servicios en local
+
+1. Crea `.env.local` copiando `.env.example` y completa los valores localmente; no los envíes por chat ni los subas a Git.
+2. En Supabase crea un proyecto, copia la Project URL y la Publishable key a `VITE_SUPABASE_URL` y `VITE_SUPABASE_PUBLISHABLE_KEY`. Copia la Secret key solo a `SUPABASE_URL` y `SUPABASE_SECRET_KEY`.
+3. Ejecuta `supabase/migrations/202612110001_initial_booking.sql` en el SQL Editor del proyecto.
+4. Crea una clave de API en OpenAI Platform y colócala en `OPENAI_API_KEY`. La suscripción de ChatGPT no sustituye el acceso ni la facturación de API.
+5. Reinicia `npm run demo`. En Panel admin → Configuración aparecerá el estado de conexión. El endpoint `/api/assistant` ya usa OpenAI Responses con consulta validada de disponibilidad.
+
+La comprobación de Supabase confirma acceso al esquema, pero la aplicación aún conserva el archivo local como origen de reservas. Falta migrar las operaciones de reserva a Supabase y desplegar el backend en un servicio compatible antes de usar la URL pública de Vercel.
+
+## Fase 2 · configuración pendiente
+
+`supabase/migrations/202612110001_initial_booking.sql` es una migración inicial; aún no se ha aplicado a un proyecto. Copia `.env.example` a `.env.local` y completa `VITE_SUPABASE_URL` y `VITE_SUPABASE_PUBLISHABLE_KEY` para el navegador, además de `SUPABASE_URL` y `SUPABASE_SECRET_KEY` para la comprobación desde el servidor. La clave `OPENAI_API_KEY` también se queda solo en el servidor. Nunca uses una clave `sb_secret_...` en variables `VITE_*`. El endpoint `/api/integrations` comprueba la conectividad sin devolver las claves. El endpoint `/api/assistant` usa OpenAI Responses API y una herramienta validada que consulta disponibilidad del backend local; esa disponibilidad aún no viene de Supabase.

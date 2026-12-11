@@ -5,8 +5,8 @@
   "type": "module",
   "scripts": {
     "dev": "vite --host 0.0.0.0",
-    "backend": "node server/index.mjs",
-    "demo": "npm run build && node server/index.mjs",
+    "backend": "node --env-file-if-exists=.env.local server/index.mjs",
+    "demo": "npm run build && node --env-file-if-exists=.env.local server/index.mjs",
     "build": "tsc -b && vite build",
     "preview": "vite preview --host 0.0.0.0",
     "lint": "eslint .",
@@ -18,6 +18,7 @@
     "@fontsource/barlow-condensed": "^5.3.1",
     "@fontsource/dm-sans": "^5.3.1",
     "@fontsource/playfair-display": "^5.3.1",
+    "@supabase/supabase-js": "^2.120.0",
     "date-fns": "^4.1.0",
     "framer-motion": "^12.23.0",
     "lucide-react": "^0.468.0",

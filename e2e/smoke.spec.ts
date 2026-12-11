@@ -30,6 +30,9 @@ test("visitor request appears in admin on a separate browser", async ({
   await page.goto("/reservar");
   await page.getByRole("button", { name: "Continuar" }).click();
   await page.getByRole("button", { name: "Continuar" }).click();
+  await expect(page.getByLabel(/T-01, 2 personas, disponible/)).toBeVisible();
+  await page.getByLabel(/T-01, 2 personas, disponible/).click();
+  await page.getByRole("button", { name: "Continuar" }).click();
   await page.getByPlaceholder("Tu nombre").fill("Invitada Demo");
   await page.getByPlaceholder("+57 300 000 0000").fill("+57 300 000 0000");
   await page.getByRole("checkbox").check();

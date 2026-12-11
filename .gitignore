@@ -4,5 +4,7 @@ coverage/
 playwright-report/
 test-results/
 .env
+.env.*
+!.env.example
 server/data/
 .DS_Store
